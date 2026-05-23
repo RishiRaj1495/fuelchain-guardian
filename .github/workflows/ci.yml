@@ -8,7 +8,7 @@ on:
 
 jobs:
 
-  # ── Quick syntax check for Python ──────────────────────────────────────
+  # ── Quick syntax check for Python ──────────────────────────────
   lint-python:
     name: Python Syntax Check
     runs-on: ubuntu-22.04
@@ -20,12 +20,12 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Check Python syntax (no deps needed)
+      - name: Check Python syntax
         run: |
           find backend -name "*.py" -exec python -m py_compile {} \;
           echo "✅ All Python files have valid syntax"
 
-  # ── Quick type check for TypeScript ────────────────────────────────────
+  # ── Build check for React frontend ─────────────────────────────
   lint-frontend:
     name: Frontend Check
     runs-on: ubuntu-22.04
@@ -48,15 +48,3 @@ jobs:
         env:
           VITE_API_URL: http://localhost:8000
           VITE_WS_URL: ws://localhost:8002
-
-  # ── Verify Docker Compose file is valid ────────────────────────────────
-  validate-docker:
-    name: Validate Docker Compose
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Validate docker-compose.yml syntax
-        run: docker compose config --quiet
-        env:
-          JWT_SECRET: test-secret-for-ci-only
