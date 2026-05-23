@@ -20,7 +20,7 @@ aiokafka==0.10.0
 confluent-kafka==2.3.0
 
 # Geospatial
-shapely==2.0.3
+shapely==2.1.2
 pyproj==3.6.1
 
 # AIS Parsing
