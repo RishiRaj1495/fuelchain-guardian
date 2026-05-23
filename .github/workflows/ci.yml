@@ -1,0 +1,266 @@
+name: FuelChain Guardian — CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ${{ github.repository_owner }}/fuelchain
+
+jobs:
+
+  # ── 1. Python Backend Tests ──────────────────────────────────────────────
+  test-backend:
+    name: Python Unit Tests
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -r ../tests/requirements-test.txt
+
+      - name: Install system deps (libgeos for shapely)
+        run: sudo apt-get install -y libgeos-dev
+
+      - name: Run unit tests
+        run: |
+          cd ..
+          pytest tests/test_unit.py -v --tb=short \
+            --cov=backend \
+            --cov-report=xml \
+            --cov-report=term-missing
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          file: ./coverage.xml
+          flags: backend
+        continue-on-error: true
+
+  # ── 2. TypeScript / React Tests ──────────────────────────────────────────
+  test-frontend:
+    name: Frontend Lint & Type Check
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npx eslint src --ext ts,tsx --max-warnings 20
+        continue-on-error: true
+
+      - name: Build (smoke test)
+        run: npm run build
+        env:
+          VITE_API_URL: http://localhost:8000
+          VITE_WS_URL: ws://localhost:8002
+
+  # ── 3. Docker Build ──────────────────────────────────────────────────────
+  build-images:
+    name: Build Docker Images
+    runs-on: ubuntu-22.04
+    needs: [test-backend, test-frontend]
+    if: github.event_name == 'push'
+
+    permissions:
+      contents: read
+      packages: write
+
+    strategy:
+      matrix:
+        include:
+          - name: backend
+            dockerfile: backend/Dockerfile
+            context: backend
+          - name: backend-nlp
+            dockerfile: backend/Dockerfile.nlp
+            context: backend
+          - name: frontend
+            dockerfile: frontend/Dockerfile
+            context: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-${{ matrix.name }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push ${{ matrix.name }}
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: ${{ github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ── 4. Integration Tests (Docker Compose) ────────────────────────────────
+  integration-tests:
+    name: E2E Integration Tests
+    runs-on: ubuntu-22.04
+    needs: [build-images]
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy env file
+        run: cp .env.example .env
+
+      - name: Start services
+        run: |
+          docker compose up -d postgres redis redpanda
+          echo "Waiting for infrastructure..."
+          sleep 20
+
+      - name: Run DB migrations
+        run: |
+          docker compose run --rm backend alembic upgrade head
+
+      - name: Initialize Kafka topics
+        run: |
+          docker compose run --rm backend python -m scripts.init_kafka
+
+      - name: Start application services
+        run: |
+          docker compose up -d backend ais-ingestion vessel-tracker \
+            anomaly-detector disruption-service inventory-simulator \
+            panic-nlp social-ingestion panic-aggregator websocket-gateway
+          echo "Waiting for application..."
+          sleep 30
+
+      - name: Seed demo data
+        run: |
+          docker compose exec -T backend python -m scripts.seed_demo
+
+      - name: Run integration tests
+        run: |
+          pip install httpx pytest pytest-asyncio aiokafka redis
+          pytest tests/test_e2e.py -v --tb=short -x \
+            --ignore=tests/test_unit.py
+        env:
+          PYTHONPATH: .
+
+      - name: Collect logs on failure
+        if: failure()
+        run: docker compose logs --tail=100
+
+      - name: Stop services
+        if: always()
+        run: docker compose down -v
+
+  # ── 5. Deploy to Kubernetes ───────────────────────────────────────────────
+  deploy-staging:
+    name: Deploy to Staging (K8s)
+    runs-on: ubuntu-22.04
+    needs: [integration-tests]
+    if: github.ref == 'refs/heads/main'
+    environment: staging
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubectl
+        uses: azure/k8s-set-context@v3
+        with:
+          method: kubeconfig
+          kubeconfig: ${{ secrets.KUBE_CONFIG_STAGING }}
+        continue-on-error: true   # Skip if no k8s configured
+
+      - name: Deploy to staging
+        run: |
+          # Update image tags in manifests
+          IMAGE_TAG="sha-${GITHUB_SHA::7}"
+          sed -i "s|fuelchain/backend:latest|${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}-backend:${IMAGE_TAG}|g" \
+            k8s/deployment-backend.yaml
+
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/configmap.yaml
+          kubectl apply -f k8s/deployment-backend.yaml
+
+          # Wait for rollout
+          kubectl rollout status deployment/backend -n fuelchain --timeout=120s
+          kubectl rollout status deployment/ws-gateway -n fuelchain --timeout=60s
+        continue-on-error: true
+
+  # ── 6. Security Scanning ─────────────────────────────────────────────────
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-22.04
+    if: github.event_name == 'pull_request'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scanner (backend)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: backend/
+          severity: CRITICAL,HIGH
+          exit-code: 0   # Don't fail CI on vuln scan
+          format: sarif
+          output: trivy-results.sarif
+
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+        continue-on-error: true
+
+      - name: Check for hardcoded secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
