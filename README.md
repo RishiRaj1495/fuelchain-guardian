@@ -3,6 +3,11 @@
 > End-to-end fuel supply chain intelligence platform for India — tracking Strait of Hormuz disruptions, predicting pump shortages, enabling dealer micro-credit, and fighting panic-buying with data.
 
 ---
+# Screenshot
+
+<img width="1920" height="1080" alt="Screenshot 2026-05-23 205955" src="https://github.com/user-attachments/assets/28faf3b4-4d70-4652-a539-dff61124b648" />
+
+---
 
 ## Architecture Overview
 
