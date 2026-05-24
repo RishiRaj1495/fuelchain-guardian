@@ -186,7 +186,7 @@ async def apply_for_credit(
             status="success",
             upi_ref=payment["upi_ref"],
             completed_at=datetime.now(timezone.utc),
-            metadata=payment,
+            tx_metadata=payment,
         )
         db.add(tx)
 
