@@ -300,7 +300,7 @@ class Transaction(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    metadata: Mapped[Optional[dict]] = mapped_column(JSONB)
+    tx_metadata: Mapped[Optional[dict]] = mapped_column(JSONB)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
