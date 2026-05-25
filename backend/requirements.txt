@@ -16,8 +16,8 @@ geoalchemy2==0.14.6
 redis[hiredis]==5.0.1
 
 # Kafka
-aiokafka==0.10.0
-confluent-kafka==2.3.0
+aiokafka==0.14.0
+confluent-kafka==2.14.0
 
 # Geospatial
 shapely==2.0.3
