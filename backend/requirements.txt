@@ -21,7 +21,7 @@ confluent-kafka==2.14.0
 
 # Geospatial
 shapely==2.0.3
-pyproj==3.6.1
+pyproj==3.7.2
 
 # AIS Parsing
 pyais==2.8.1
